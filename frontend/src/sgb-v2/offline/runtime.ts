@@ -341,14 +341,17 @@ async function optimisticRecord(entry:OutboxEntry){
     let pregnancy:Record<string,unknown>|null=null;
     for(const cached of await listCache(entry.scope)){if(cached.path==='/reproduction')pregnancy=findRecord(cached.payload,String(pregnancyId));}
     const cowId=input.cowId??pregnancy?.cowId;
+    const existing=Array.isArray(input.existingCalfIds)?await Promise.all(input.existingCalfIds.map(async calfId=>({
+      id:calfId,name:await findCachedName(entry.scope,calfId)??'Cría vinculada',birthCondition:'UNKNOWN'
+    }))):[];
     return {...common,cowId,cowName:await findCachedName(entry.scope,cowId)??pregnancy?.cowName??'Vaca',
       motherId:cowId,motherName:await findCachedName(entry.scope,cowId)??pregnancy?.cowName??'Vaca',
       heatId:input.heatId??null,serviceId:input.serviceId??null,bullId:input.bullId??null,
       fatherId:input.fatherId??null,externalFather:input.externalFather??null,cancelled:false,hasPregnancy:false,
       status:'CONFIRMED',endsOn:input.endsOn??null,notes:input.notes??null,
       isFalse:input.trueHeatId?input.trueHeatId!=='NEW':Boolean(input.isFalse),
-      liveCount:Array.isArray(input.calves)?input.calves.length:0,stillbornCount:Number(input.stillbornCount??0),
-      calves:Array.isArray(input.calves)?input.calves.map((value,index)=>({...bodyRecord(value),id:`${id}-calf-${index}`})):[]};
+      liveCount:existing.length+(Array.isArray(input.calves)?input.calves.length:0),stillbornCount:Number(input.stillbornCount??0),
+      calves:[...(Array.isArray(input.calves)?input.calves.map((value,index)=>({...bodyRecord(value),id:`${id}-calf-${index}`})):[]),...existing]};
   }
   return common;
 }
@@ -931,6 +934,8 @@ async function sendEntry(entry:OutboxEntry){
   if(entry.path==='/reproduction/births'&&entry.temporaryId&&Array.isArray(actual.calves)){
     for(const [index,value] of actual.calves.entries()){
       const calf=bodyRecord(value);if(typeof calf.id!=='string')continue;
+      const linked=bodyRecord(entry.jsonBody).existingCalfIds;
+      if(Array.isArray(linked)&&linked.includes(calf.id))continue;
       const temporaryCalf=`${entry.temporaryId}-calf-${index}`;
       await saveReplacement(entry.scope.userId,temporaryCalf,calf.id);
       await remapCachedReferences(entry.scope,temporaryCalf,calf.id);
@@ -1316,8 +1321,8 @@ async function validateBeforeQueue(entry:OutboxEntry,init:RequestInit,send:Trans
     }
     validateReproductionMutation(entry,{settings:settings as ReproductionSettings,records:reproductive,candidates,today:reproductionToday()});
     if(entry.path==='/reproduction/births'&&Array.isArray(body.calves)&&body.calves.some(calf=>!Array.isArray(bodyRecord(calf).owners)||!(bodyRecord(calf).owners as unknown[]).length)){
-      const pregnancy=reproductive.pregnancies.find(row=>row.id===body.pregnancyId)!;
-      const mother=bodyRecord(await read(`/animals/${pregnancy.cowId}`));
+      const pregnancy=reproductive.pregnancies.find(row=>row.id===body.pregnancyId);
+      const mother=bodyRecord(await read(`/animals/${pregnancy?.cowId??body.cowId}`));
       if(!Array.isArray(mother.owners)||!mother.owners.length)throw new LocalValidationError('Asigna propietarios a la madre antes de registrar sus crías.');
     }
   }
@@ -1391,7 +1396,7 @@ async function performOfflineRequest<T>(path:string,init:RequestInit,send:Transp
   await sweepDrafts();
   const body=await storedBody(init.body);
   const queued=await listOutbox(activeScope.userId);
-  if(path==='/reproduction/births'&&verb==='POST'&&queued.some(entry=>entry.path===path&&entry.method===verb
+  if(path==='/reproduction/births'&&verb==='POST'&&bodyRecord(body.jsonBody).pregnancyId&&queued.some(entry=>entry.path===path&&entry.method===verb
     &&sameScope(entry.scope,activeScope!)&&bodyRecord(entry.jsonBody).pregnancyId===bodyRecord(body.jsonBody).pregnancyId))
     throw new LocalValidationError('El parto de esta preñez ya está guardado y pendiente de sincronizar.');
   if(path==='/cleanings'&&verb==='POST'&&queued.some(entry=>entry.path===path&&entry.method===verb
@@ -1804,6 +1809,7 @@ async function projectBirthAnimals(entry:OutboxEntry,birth:Record<string,unknown
   const policy=bodyRecord((await getCache(entry.scope,'/animals/classification'))?.payload);
   for(const [index,value] of (Array.isArray(birth.calves)?birth.calves:[]).entries()){
     const calf=bodyRecord(value);if(typeof calf.id!=='string')continue;
+    if(Array.isArray(input.existingCalfIds)&&input.existingCalfIds.includes(calf.id))continue;
     const details={...bodyRecord((input.calves as unknown[]|undefined)?.[index]),...calf};
     const father=typeof pregnancy?.fatherId==='string'?{animalId:pregnancy.fatherId,name:await findCachedName(entry.scope,pregnancy.fatherId)}:
       pregnancy?.externalFather?{name:pregnancy.externalFather}:null;

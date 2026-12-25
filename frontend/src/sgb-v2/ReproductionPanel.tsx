@@ -15,7 +15,7 @@ import {
   ApiRequestError, finishHeat, cancelService, createHeat, createPregnancy, createService,
   getReproduction, getReproductionCandidates, getReproductionSettings,
   recordBirth, recordLoss,uploadMedia,listGroups,listCatalogItems,listOwners,
-  type LivestockGroup,type CatalogItem,type LivestockOwner,type BirthCalfInput,type ReproductionBirth,
+  type OutcomeMode,type LivestockGroup,type CatalogItem,type LivestockOwner,type BirthCalfInput,type ReproductionBirth,
   type ReproductionCandidate, type ReproductionRecords, type ReproductionSettings,
 } from './api';
 
@@ -61,6 +61,17 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeForm, setActiveForm] = useState<'HEAT'|'PREGNANCY'|'SERVICE'|'BIRTH'|'LOSS'|null>(null);
+  const [source,setSource]=useState<OutcomeMode|null>(null);
+  const [outcomeCow,setOutcomeCow]=useState('');
+  const [trackedId,setTrackedId]=useState('');
+  const [birthOn,setBirthOn]=useState(localDate());
+  const [useExisting,setUseExisting]=useState(false);
+  useEffect(()=>{
+    if(!activeForm){
+      setSource(null);setOutcomeCow('');setTrackedId('');setBirthOn(localDate());setUseExisting(false);
+      setTargetPregnancyId(null);
+    }
+  },[activeForm]);
   const closeForm=()=>{if(saving.current)return;if(savedBirth.current){setError('El parto ya está registrado. Pulsa Completar fotografías para terminar.');return;}setHeatChoice(null);setActiveForm(null);if(initialAction)onCompleted?.();};
   const [selectedCategory,setSelectedCategory]=useState<ReproductionKind|null>(null);
   const [upcoming,setUpcoming]=useState(false);
@@ -75,7 +86,7 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
     !initialAnimalId||initialAnimalId===prefilledAnimalId||!canManage||
     !candidates.some(animal=>animal.id===initialAnimalId&&animal.sex==='FEMALE'))return;
     if(!reproductionSectionEnabled(settings,form==='SERVICE'?(action==='TRANSFERENCIA'?'EMBRYO_TRANSFER':'INSEMINATION'):form))return;
-    if(form==='BIRTH'&&!confirmed.some(item=>item.cowId===initialAnimalId))return;
+
     if((form==='PREGNANCY'||form==='SERVICE')&&hasActivePregnancy(records,initialAnimalId,candidates.find(row=>row.id===initialAnimalId)?.activePregnancyId))return;
     if(form==='SERVICE')setServiceKind(action==='TRANSFERENCIA'?'EMBRYO_TRANSFER':'INSEMINATION');
     setCowId(initialAnimalId);setActiveForm(form);setPrefilledAnimalId(initialAnimalId);
@@ -119,6 +130,42 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
   useEffect(()=>{if(activeForm!=='PREGNANCY')setHeatId(cycleHeats.find(heat=>heat.startsOn<=eventOn)?.id??'');},[cowId,eventOn,records,activeForm]);
   useEffect(()=>{if(activeForm!=='PREGNANCY')setLinkedServiceId('');},[cowId,activeForm]);
   const confirmed = records?.pregnancies.filter((pregnancy) => pregnancy.status === 'CONFIRMED'&&!records?.births.some(birth=>birth.pregnancyId===pregnancy.id)) ?? [];
+  const trackedOptions=confirmed.filter(row=>!initialAction||row.cowId===initialAnimalId);
+  const tracked=trackedId||targetPregnancyId||trackedOptions.find(row=>row.cowId===initialAnimalId)?.id||'';
+  const mode=source??(trackedOptions.length&&(!initialAnimalId||tracked)?'TRACKED':'DIRECT');
+  const selectedMother=mode==='TRACKED'?trackedOptions.find(row=>row.id===tracked)?.cowId:
+    outcomeCow||initialAnimalId||'';
+  const sourceInput=()=>mode==='TRACKED'?{entryMode:mode,pregnancyId:tracked}:
+    {entryMode:mode,cowId:selectedMother||''};
+  const matchingCalves=candidates.filter(c=>selectedMother&&c.motherId===selectedMother&&c.birthDate===birthOn&&
+    !c.hasBirth&&!records?.births.some(b=>b.calves.some(k=>k.id===c.id)));
+  const originLabel=(value?:OutcomeMode)=>value==='HISTORICAL'?'Histórico sin preñez documentada':
+    value==='DIRECT'?'Directo sin preñez documentada':'Con preñez registrada';
+  const outcomeFields=()=>(
+    <>
+      <label><span>Tipo de registro</span>
+        <Select value={mode} onChange={e=>{setSource(e.target.value as OutcomeMode);setOutcomeCow('');}}>
+          <option value="TRACKED" disabled={!trackedOptions.length}>Con preñez confirmada</option>
+          <option value="DIRECT">Directo · sin preñez registrada</option>
+          <option value="HISTORICAL">Histórico · sin preñez registrada</option>
+        </Select>
+      </label>
+      {mode==='TRACKED'?<label><span>Preñez confirmada *</span>
+        <Select required name="pregnancyId" value={tracked} onChange={e=>setTrackedId(e.target.value)}>
+          <option value="" disabled>Selecciona una preñez</option>
+          {trackedOptions.map(row=><option key={row.id} value={row.id}>{row.cowName} · {formatDate(row.confirmedOn)}</option>)}
+        </Select></label>:<>
+        <label><span>Hembra *</span>
+          <Select required name="outcomeCow" value={selectedMother??''} onChange={e=>setOutcomeCow(e.target.value)}>
+            <option value="" disabled>Selecciona la hembra</option>
+            {candidates.filter(c=>c.sex==='FEMALE'&&(!initialAction||c.id===initialAnimalId))
+              .map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+          </Select></label>
+        <p className="muted">{mode==='HISTORICAL'?'Usa la fecha del evento anterior. Una preñez posterior seguirá abierta.':
+          'Si ya hay una preñez confirmada, selecciónala para cerrar ese ciclo.'}</p>
+      </>}
+    </>
+  );
   const rows=useMemo<ReproductionRow[]>(()=>records?[
     ...records.heats.map(item=>({id:item.id,kind:'HEAT' as const,name:item.cowName,
       date:item.startsOn,summary:`${item.isFalse?'Celo aparente':'Celo'}${item.endsOn?` · Fin ${formatDate(item.endsOn)}`:''}`,
@@ -132,11 +179,12 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
       notes:item.notes,status:item.status==='CONFIRMED'?'Confirmada':item.status==='BORN'?'Parto registrado':item.status==='TRANSFERRED'?'Continúa en otra propiedad':
         item.status==='LOST'?'Aborto o pérdida':'Anulada',canCancel:false})),
     ...records.births.map(item=>({id:item.id,kind:'BIRTH' as const,name:item.motherName,
-      date:item.occurredOn,summary:`${item.liveCount} vivas · ${item.stillbornCount} nacidas muertas${
+      date:item.occurredOn,summary:`${originLabel(item.entryMode)} · ${item.liveCount} vivas · ${item.stillbornCount} nacidas muertas${
         item.calves.length?` · ${item.calves.map(calf=>calf.name).join(', ')}`:''}`,
       notes:item.notes,status:'Registrado',canCancel:false})),
     ...records.losses.map(item=>({id:item.id,kind:'LOSS' as const,name:item.cowName,
-      date:item.occurredOn,summary:'Pérdida de preñez',notes:item.notes,status:'Registrado',canCancel:false})),
+      date:item.occurredOn,summary:[originLabel(item.entryMode),item.approximateDate?'Fecha aproximada':'',item.cause,
+        item.estimatedMonths!=null?`${item.estimatedMonths} meses`:''].filter(Boolean).join(' · '),notes:item.notes,status:'Registrado',canCancel:false})),
   ]:[],[records]);
   const relatedIds=useMemo(()=>new Set(initialAnimalId&&records?[
     ...records.heats.filter(item=>item.cowId===initialAnimalId).map(item=>item.id),
@@ -253,7 +301,9 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
     event.preventDefault();const form=event.currentTarget;const data=birthData.current??new FormData(form);
     const photos:Array<{file:File;animalIndex?:number;relationCode?:'PROFILE'|'COVER'}>=[];
     for(const file of data.getAll('birthPhoto'))if(file instanceof File&&file.size)photos.push({file});
-    const calves:BirthCalfInput[]=calfKeys.map((_,index)=>{
+    const existingCalfIds=data.getAll('existingCalf').map(String);
+    if(useExisting&&!existingCalfIds.length&&!birthSaved){setError('Selecciona al menos una cría existente.');return;}
+    const calves:BirthCalfInput[]=(useExisting?[]:calfKeys).map((_,index)=>{
       for(const [name,relationCode] of [['profilePhoto','PROFILE'],['coverPhoto','COVER']] as const){
         const file=data.get(`${name}:${index}`);if(file instanceof File&&file.size)photos.push({file,animalIndex:index,relationCode});
       }
@@ -274,7 +324,7 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
     }
     void run(async()=>{
       const created=savedBirth.current??await recordBirth(accessToken,{
-        pregnancyId:String(data.get('pregnancyId')),occurredOn:String(data.get('occurredOn')),
+        ...sourceInput(),existingCalfIds,occurredOn:String(data.get('occurredOn')),
         kind:String(data.get('kind')) as ReproductionBirth['kind'],calves,
         stillbornCount:Number(data.get('stillbornCount')),notes:optional(data,'notes')});
       savedBirth.current=created;birthData.current=data;setBirthSaved(true);
@@ -297,7 +347,8 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
     const form = event.currentTarget;
     const data = new FormData(form);
     void run(() => recordLoss(accessToken, {
-      pregnancyId: String(data.get('pregnancyId')),
+      ...sourceInput(),approximateDate:data.has('approximateDate'),cause:optional(data,'cause'),
+      estimatedMonths:optional(data,'estimatedMonths')?Number(data.get('estimatedMonths')):null,
       occurredOn: String(data.get('occurredOn')), notes: String(data.get('notes')).trim(),
     }), form);
   }
@@ -431,19 +482,23 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
         <fieldset disabled={busy||birthSaved}>
         <section className="birth-section"><h3>Preñez y parto</h3>
         <div className="group-inline-form birth-fields">
-        <label><span>Preñez confirmada *</span><Select name="pregnancyId" required
-          key={targetPregnancyId??initialAnimalId??''} defaultValue={targetPregnancyId??confirmed.find(item=>item.cowId===initialAnimalId)?.id??''}>
-          <option value="" disabled>Selecciona una preñez</option>
-          {confirmed.filter(item=>!initialAction||item.cowId===initialAnimalId)
-            .map((item) => <option key={item.id} value={item.id}>
-            {item.cowName} · {formatDate(item.confirmedOn)}</option>)}
-        </Select></label>
+        {outcomeFields()}
         <label><span>Fecha de parto *</span><DateInput type="date" name="occurredOn"
-          required defaultValue={localDate()} /></label>
+          required max={localDate()} value={birthOn} onChange={e=>setBirthOn(e.target.value)} /></label>
         <label><span>Tipo de parto</span><Select name="kind" defaultValue="NORMAL"><option value="NORMAL">Normal</option><option value="ASSISTED">Asistido</option><option value="CAESAREAN">Cesárea</option><option value="UNKNOWN">Sin determinar</option></Select></label>
         </div><label><span>Observaciones del parto</span><textarea name="notes" maxLength={5000}/></label>
         {canUpload&&<ImagePicker accept="image/jpeg,image/png,image/webp" name="birthPhoto" label="Foto del parto"/>}</section>
-        <section className="birth-section"><div className="section-heading-inline"><h3>Crías</h3>
+        <section className="birth-section">
+        <label><span>Crías vivas</span>
+          <Select value={useExisting?'EXISTING':'NEW'} onChange={e=>setUseExisting(e.target.value==='EXISTING')}>
+            <option value="NEW">Crear fichas nuevas</option><option value="EXISTING">Vincular fichas existentes</option>
+          </Select>
+        </label>
+        {useExisting?<div className="nested-card">
+          <p>Solo aparecen crías de esta madre nacidas el día del parto y sin otro parto vinculado.</p>
+          {!matchingCalves.length&&<p role="status">Sin coincidencias. Revisa la madre y la fecha de nacimiento en la ficha de la cría.</p>}
+          {matchingCalves.map(c=><label key={c.id}><input type="checkbox" name="existingCalf" value={c.id}/> {c.name}</label>)}
+        </div>:<><div className="section-heading-inline"><h3>Crías</h3>
           <Button type="button" variant="secondary" disabled={calfKeys.length>=8} onClick={()=>{
             const key=nextCalfKey.current++;setCalfKeys(previous=>[...previous,key]);}}><Plus size={18}/>Agregar cría</Button></div>
         <p className="muted">Registra una ficha por cada cría viva. Puedes agregar hasta 8.</p>
@@ -471,25 +526,22 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
             <ImagePicker accept="image/jpeg,image/png,image/webp" name={`coverPhoto:${index}`} label={`Foto de portada de la cría ${index+1}`}/>
           </div>}
         </div>)}
-        </div><label><span>Crías nacidas muertas</span><input type="number" name="stillbornCount"
+        </div></>}<label><span>Crías nacidas muertas</span><input type="number" name="stillbornCount"
           defaultValue="0" min="0" max="8" required /></label></section>
-        </fieldset><button className="primary-button compact" disabled={busy || !confirmed.length || calfKeys.length>0&&!birthOptions.groups.length}>
+        </fieldset><button className="primary-button compact" disabled={busy || (!birthSaved&&(!selectedMother || (useExisting?!matchingCalves.length:calfKeys.length>0&&!birthOptions.groups.length)))}>
           {birthSaved?'Completar fotografías':'Registrar parto y crías'}</button>
       </form>
 
       <form className="group-new-form" onSubmit={loss} hidden={activeForm!=='LOSS'}>
         <h3>Registrar aborto o pérdida de preñez</h3>
-        <label><span>Preñez confirmada *</span><Select name="pregnancyId" required
-          key={targetPregnancyId??initialAnimalId??''} defaultValue={targetPregnancyId??confirmed.find(item=>item.cowId===initialAnimalId)?.id??''}>
-          <option value="" disabled>Selecciona una preñez</option>
-          {confirmed.filter(item=>!initialAction||item.cowId===initialAnimalId)
-            .map((item) => <option key={item.id} value={item.id}>
-            {item.cowName} · {formatDate(item.confirmedOn)}</option>)}
-        </Select></label>
+        {outcomeFields()}
         <label><span>Fecha *</span><DateInput type="date" name="occurredOn"
           required defaultValue={localDate()} /></label>
+        <label><input type="checkbox" name="approximateDate"/> Fecha aproximada</label>
+        <label><span>Causa (opcional)</span><input name="cause" maxLength={240} placeholder="Desconocida"/></label>
+        <label><span>Meses de gestación estimados (opcional)</span><input name="estimatedMonths" type="number" min="0" max="10" step="0.1"/></label>
         <label><span>Observaciones *</span><textarea name="notes" required maxLength={5000} /></label>
-        <button className="secondary-button compact" disabled={busy || !confirmed.length}>
+        <button className="secondary-button compact" disabled={busy || !selectedMother}>
           Registrar aborto</button>
       </form>
     </div></Modal>}
@@ -543,7 +595,7 @@ export function ReproductionPanel({ accessToken, canManage, initialAnimalId,
         ['HEAT','Registrar celo'],['INSEMINATION','Registrar inseminación'],['EMBRYO_TRANSFER','Registrar transferencia de embriones'],
         ['PREGNANCY','Confirmar preñez'],['BIRTH','Registrar parto'],['LOSS','Registrar aborto'],
       ] as const).filter(([kind])=>reproductionSectionEnabled(settings,kind)).map(([kind,label])=><Button key={kind} type="button" variant="secondary"
-        disabled={(kind==='BIRTH'||kind==='LOSS')&&!confirmed.length} onClick={()=>{setChoosing(false);
+        onClick={()=>{setChoosing(false);
           if(kind==='INSEMINATION'||kind==='EMBRYO_TRANSFER'){setServiceKind(kind);setActiveForm('SERVICE');}else setActiveForm(kind);}}>{label}</Button>)}</div>
     </Modal>}
   </section>;
