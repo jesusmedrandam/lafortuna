@@ -29,8 +29,32 @@ export function validateReproductionMutation(entry:OutboxEntry,context:{records:
   const pregnancy=records.pregnancies.find(row=>row.id===input.pregnancyId);
   const unresolved=(id:string)=>!records.births.some(row=>row.pregnancyId===id)&&!records.losses.some(row=>row.pregnancyId===id);
   if(kind==='births'||kind==='losses'){
-    requireValue(pregnancy?.status==='CONFIRMED'&&unresolved(pregnancy.id),'Selecciona una preñez confirmada que todavía no tenga parto ni aborto.');
-    requireValue(on>=pregnancy.confirmedOn,'El parto o aborto no puede ser anterior a la confirmación de preñez.');
+    let mother:string;
+    if(input.entryMode==='DIRECT'||input.entryMode==='HISTORICAL'){
+      const animal=candidates.find(row=>row.id===input.cowId);
+      requireValue(!input.pregnancyId&&animal?.sex==='FEMALE','Selecciona la hembra del evento.');
+      mother=animal.id;
+      requireValue((animal.birthDate!==undefined||!settings.minimumCowMonths)&&
+        (!animal.birthDate||animal.birthDate<on)&&reachedReproductionAge(animal.birthDate,on,settings.minimumCowMonths),
+        'Comprueba la fecha del evento y la edad mínima de la madre.');
+      const active=records.pregnancies.find(row=>row.cowId===mother&&row.status==='CONFIRMED'&&unresolved(row.id));
+      requireValue(!hasActivePregnancy(records,mother,animal.activePregnancyId)||
+        (input.entryMode==='HISTORICAL'&&active&&on<(active.conceptionOn??active.confirmedOn)),
+        'Vincula la preñez confirmada para registrar su desenlace.');
+    } else {
+      requireValue(pregnancy?.status==='CONFIRMED'&&unresolved(pregnancy.id),'Selecciona una preñez confirmada que todavía no tenga parto ni aborto.');
+      requireValue(on>=pregnancy.confirmedOn,'El parto o aborto no puede ser anterior a la confirmación de preñez.');
+      mother=pregnancy.cowId;
+    }
+    requireValue(!records.births.some(b=>b.motherId===mother&&b.occurredOn===on)&&
+      !records.losses.some(l=>l.cowId===mother&&l.occurredOn===on),'Ya existe un desenlace para esta hembra y fecha.');
+    if(kind==='births'&&Array.isArray(input.existingCalfIds)){
+      for(const id of input.existingCalfIds){
+        const calf=candidates.find(c=>c.id===id);
+        requireValue(calf?.motherId===mother&&calf.birthDate===on&&!calf.hasBirth&&
+          !records.births.some(b=>b.calves.some(c=>c.id===id)),'Revisa la cría, su madre y la fecha de parto.');
+      }
+    }
     if(kind==='losses')requireValue(typeof input.notes==='string'&&input.notes.trim().length>0,'Describe el aborto o pérdida de preñez.');
     return;
   }
@@ -118,7 +142,9 @@ export function validateLocalMutation(entry:OutboxEntry,current:Record<string,un
   if(entry.method==='POST'&&entry.path==='/groups'||/^\/groups\/[^/]+\/state$/.test(entry.path)&&input.active===true)requireValue(typeof input.locationId==='string'&&input.locationId.length>0,'Selecciona un potrero o corral para el grupo.');
   if(entry.path==='/reproduction/births'){
     const calves=input.calves;const stillborn=Number(input.stillbornCount);
-    requireValue(Array.isArray(calves)&&Number.isInteger(stillborn)&&stillborn>=0&&calves.length+stillborn>=1&&calves.length+stillborn<=8,
+    const linked=Array.isArray(input.existingCalfIds)?input.existingCalfIds:[];
+    requireValue(new Set(linked).size===linked.length,'Selecciona cada cría una sola vez.');
+    requireValue(Array.isArray(calves)&&Number.isInteger(stillborn)&&stillborn>=0&&calves.length+linked.length+stillborn>=1&&calves.length+linked.length+stillborn<=8,
       'Registra entre una y ocho crías en total, incluyendo las nacidas muertas.');
     requireValue(input.kind===undefined||['NORMAL','ASSISTED','CAESAREAN','UNKNOWN'].includes(String(input.kind)),'Selecciona un tipo de parto válido.');
     for(const calf of calves){

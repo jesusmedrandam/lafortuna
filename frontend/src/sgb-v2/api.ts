@@ -862,18 +862,20 @@ export interface ReproductionPregnancy {
   serviceId: string | null;
   fatherId: string | null; externalFather: string | null;
   conceptionMethod: string; confirmationMethod: string;
-  confirmedOn: string; expectedBirthOn: string | null;
+  conceptionOn?:string|null; confirmedOn: string; expectedBirthOn: string | null;
   gestationDays: number | null; status: 'CONFIRMED' | 'BORN' | 'LOST' | 'CANCELLED' | 'TRANSFERRED';
   notes: string | null;
 }
+export type OutcomeMode = 'TRACKED'|'DIRECT'|'HISTORICAL';
 export interface ReproductionBirth {
-  id: string; pregnancyId: string; motherId: string; motherName: string;
+  id: string; pregnancyId: string|null; entryMode?:OutcomeMode; motherId: string; motherName: string;
   occurredOn: string; liveCount: number; stillbornCount: number; notes: string | null;
   kind?:'NORMAL'|'ASSISTED'|'CAESAREAN'|'UNKNOWN';
   calves: Array<BirthCalfInput & {id:string}>;
 }
 export interface ReproductionLoss {
-  id: string; pregnancyId: string; cowId: string; cowName: string;
+  approximateDate?:boolean; cause?:string|null; estimatedMonths?:number|null;
+  id: string; pregnancyId: string|null; entryMode?:OutcomeMode; cowId: string; cowName: string;
   occurredOn: string; notes: string;
 }
 export interface ReproductionRecords {
@@ -890,7 +892,7 @@ export interface ReproductionService {
   materialCode: string | null; quality: string | null; technician: string | null;
   supplier: string | null; notes: string | null; cancelled: boolean; hasPregnancy: boolean;
 }
-export interface ReproductionCandidate { id: string; name: string; sex: Animal['sex'];birthDate?:string|null;activePregnancyId?:string|null }
+export interface ReproductionCandidate { motherId?:string|null; hasBirth?:boolean; id: string; name: string; sex: Animal['sex'];birthDate?:string|null;activePregnancyId?:string|null }
 export interface ReproductionSettings {
   enabledSections?:string[];
   accountId?:string;canManageRules?:boolean;
@@ -964,8 +966,8 @@ export interface BirthCalfInput {name:string;sex:Animal['sex'];earTagCode?:strin
   groupId:string;initialWeight?:number;initialWeightUnitCode?:string;breedIds?:string[];colorIds?:string[];
   owners?:Array<{partyId:string;percent:number;isPrimary:boolean}>;birthCondition?:'ALIVE'|'WEAK'|'UNKNOWN';}
 export function recordBirth(accessToken: string, input: {
-  pregnancyId: string; occurredOn: string;
-  kind?:ReproductionBirth['kind'];calves:BirthCalfInput[];
+  pregnancyId?: string; cowId?:string; entryMode?:OutcomeMode; occurredOn: string;
+  existingCalfIds?:string[];kind?:ReproductionBirth['kind'];calves:BirthCalfInput[];
   stillbornCount: number; notes?: string | null;
 }) {
   return request<ReproductionBirth>('/reproduction/births', {
@@ -973,7 +975,8 @@ export function recordBirth(accessToken: string, input: {
   });
 }
 export function recordLoss(accessToken: string, input: {
-  pregnancyId: string; occurredOn: string; notes: string;
+  approximateDate?:boolean; cause?:string|null; estimatedMonths?:number|null;
+  pregnancyId?: string; cowId?:string; entryMode?:OutcomeMode; occurredOn: string; notes: string;
 }) {
   return request<ReproductionLoss>('/reproduction/losses', {
     method: 'POST', headers: bearer(accessToken), body: JSON.stringify(input),
